@@ -1,0 +1,10 @@
+{
+  "name": "Kiddie English",
+  "description": "Fun, interactive English learning app for children. Features an AI conversation practice tutor with custom US/UK accents, active vocabulary memory matching card games, and a full-featured parent monitoring console.",
+  "requestFramePermissions": [
+    "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,78 @@
+{
+  "entities": {
+    "ChildProfile": {
+      "title": "ChildProfile",
+      "description": "Represents a child's learning profile, including avatar details, xp, level, and coins.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "avatarId": { "type": "string" },
+        "avatarColor": { "type": "string" },
+        "xp": { "type": "integer" },
+        "level": { "type": "integer" },
+        "coins": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "avatarId", "xp", "level", "coins"]
+    },
+    "ParentConfig": {
+      "title": "ParentConfig",
+      "description": "Parent configurations and dashboard settings mapped by parent user ID.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "dailyGoalMinutes": { "type": "integer" },
+        "notificationsEnabled": { "type": "boolean" },
+        "preferredAccent": { "type": "string" }
+      },
+      "required": ["userId", "dailyGoalMinutes", "notificationsEnabled", "preferredAccent"]
+    },
+    "LessonProgress": {
+      "title": "LessonProgress",
+      "description": "Represents completion stats for individual vocabulary lessons.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "profileId": { "type": "string" },
+        "lessonId": { "type": "string" },
+        "completed": { "type": "boolean" },
+        "score": { "type": "integer" },
+        "completedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "profileId", "lessonId", "completed", "score"]
+    },
+    "StudySchedule": {
+      "title": "StudySchedule",
+      "description": "A weekly study reminder schedule set by the parent.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "profileId": { "type": "string" },
+        "title": { "type": "string" },
+        "time": { "type": "string" },
+        "days": { "type": "array" },
+        "calendarEventId": { "type": "string" }
+      },
+      "required": ["id", "profileId", "title", "time", "days"]
+    }
+  },
+  "firestore": {
+    "/profiles/{profileId}": {
+      "schema": "ChildProfile",
+      "description": "Collection of child profiles managed by parents."
+    },
+    "/parentConfig/{userId}": {
+      "schema": "ParentConfig",
+      "description": "Parent configuration settings document indexed by parent UID."
+    },
+    "/lessonProgress/{progressId}": {
+      "schema": "LessonProgress",
+      "description": "Lesson progress records tracked for child profiles."
+    },
+    "/schedules/{scheduleId}": {
+      "schema": "StudySchedule",
+      "description": "Parent-defined study reminder schedules."
+    }
+  }
+}
