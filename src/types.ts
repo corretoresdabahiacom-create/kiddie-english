@@ -12,6 +12,8 @@ export interface ChildProfile {
   level: number;
   coins: number;
   createdAt: string;
+  /** UID do responsável dono do perfil (usado pelas regras do Firestore). */
+  userId?: string;
 }
 
 export interface ParentConfig {
@@ -19,10 +21,16 @@ export interface ParentConfig {
   dailyGoalMinutes: number;
   notificationsEnabled: boolean;
   preferredAccent: string;
+  /** Versão dos Termos/Política aceita no consentimento parental (LGPD art. 14). */
+  consentVersion?: string;
+  /** Data/hora (ISO) em que o responsável deu o consentimento. */
+  consentAcceptedAt?: string;
 }
 
 export interface LessonProgress {
   id: string;
+  /** UID do responsável dono do registro. */
+  userId: string;
   profileId: string;
   lessonId: string;
   completed: boolean;
@@ -32,6 +40,8 @@ export interface LessonProgress {
 
 export interface StudySchedule {
   id: string;
+  /** UID do responsável dono da agenda. */
+  userId: string;
   profileId: string;
   title: string;
   time: string;

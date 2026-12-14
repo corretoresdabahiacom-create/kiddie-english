@@ -20,7 +20,8 @@ import {
   query, 
   where, 
   deleteDoc,
-  updateDoc
+  updateDoc,
+  writeBatch
 } from 'firebase/firestore';
 import { db, auth, handleFirestoreError, OperationType } from './firebase';
 import { googleSignIn, createGoogleCalendarEvent, getAccessToken, logout } from './googleCalendar';
@@ -30,6 +31,11 @@ import { MemoryGame } from './components/MemoryGame';
 import { AIPractice } from './components/AIPractice';
 import { AvatarView } from './components/AvatarView';
 import { ParentConsole } from './components/ParentConsole';
+import { ParentalConsent } from './components/ParentalConsent';
+import { LegalPageModal } from './components/LegalPages';
+import { SiteFooter } from './components/SiteFooter';
+import { CookieBanner } from './components/CookieBanner';
+import { LEGAL_VERSION, LegalPageId, legalPageFromHash } from './legal';
 import { 
   GraduationCap, Sparkles, Brain, Trophy, Coins, Settings, 
   LogOut, Plus, ChevronRight, HelpCircle, UserPlus, BookOpen, 
@@ -51,7 +57,11 @@ export default function App() {
   });
 
   // UI state
-  const [currentView, setCurrentView] = useState<'login' | 'profiles' | 'dashboard'>('login');
+  const [currentView, setCurrentView] = useState<'login' | 'consent' | 'profiles' | 'dashboard'>('login');
+  // Se o responsável já tinha aceitado uma versão anterior dos termos
+  const [consentIsUpdate, setConsentIsUpdate] = useState(false);
+  // Página legal aberta pelo endereço (#/privacidade, #/termos, #/cookies)
+  const [legalPage, setLegalPage] = useState<LegalPageId | null>(() => legalPageFromHash(window.location.hash));
   const [activeProfile, setActiveProfile] = useState<ChildProfile | null>(null);
   const [showParentConsole, setShowParentConsole] = useState(false);
   const [activeTab, setActiveTab] = useState<'lessons' | 'memory' | 'chat' | 'avatar'>('lessons');
@@ -68,6 +78,18 @@ export default function App() {
 
   // Lesson Detail view
   const [selectedLesson, setSelectedLesson] = useState<Lesson | null>(null);
+
+  // Abre/fecha as páginas legais conforme o endereço
+  useEffect(() => {
+    const onHash = () => setLegalPage(legalPageFromHash(window.location.hash));
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+
+  const closeLegalPage = () => {
+    history.replaceState(null, '', window.location.pathname + window.location.search);
+    setLegalPage(null);
+  };
 
   // Auth Listener
   useEffect(() => {
@@ -113,6 +135,17 @@ export default function App() {
         loadedConfig = newConfig;
       }
 
+      // 1b. Consentimento parental (LGPD art. 14): nada da criança é
+      // carregado ou cadastrado antes do aceite da versão atual dos termos.
+      if (loadedConfig.consentVersion !== LEGAL_VERSION) {
+        setConsentIsUpdate(Boolean(loadedConfig.consentVersion));
+        setProfiles([]);
+        setProgressList([]);
+        setSchedules([]);
+        setCurrentView('consent');
+        return;
+      }
+
       // 2. Fetch Profiles
       const profilesQuery = query(collection(db, 'profiles'), where('userId', '==', userId));
       const profilesSnap = await getDocs(profilesQuery);
@@ -122,31 +155,24 @@ export default function App() {
       });
       setProfiles(fetchedProfiles);
 
-      // 3. Fetch Lesson Progress for each profile
+      // 3. Fetch Lesson Progress (só os registros desta família)
       const fetchedProgress: LessonProgress[] = [];
-      if (fetchedProfiles.length > 0) {
-        const progressSnaps = await Promise.all(
-          fetchedProfiles.map(p => 
-            getDocs(query(collection(db, 'lessonProgress'), where('profileId', '==', p.id)))
-          )
-        );
-        progressSnaps.forEach((snap) => {
-          snap.forEach((doc) => {
-            fetchedProgress.push(doc.data() as LessonProgress);
-          });
-        });
-      }
+      const progressSnap = await getDocs(
+        query(collection(db, 'lessonProgress'), where('userId', '==', userId))
+      );
+      progressSnap.forEach((d) => {
+        fetchedProgress.push(d.data() as LessonProgress);
+      });
       setProgressList(fetchedProgress);
 
-      // 4. Fetch Study Schedules
-      const schedsSnap = await getDocs(collection(db, 'schedules'));
+      // 4. Fetch Study Schedules (só as agendas desta família; antes o app
+      // baixava as agendas de todas as famílias e filtrava no navegador)
+      const schedsSnap = await getDocs(
+        query(collection(db, 'schedules'), where('userId', '==', userId))
+      );
       const fetchedSchedules: StudySchedule[] = [];
-      schedsSnap.forEach((doc) => {
-        const sched = doc.data() as StudySchedule;
-        // Rules conformant list
-        if (fetchedProfiles.some(p => p.id === sched.profileId)) {
-          fetchedSchedules.push(sched);
-        }
+      schedsSnap.forEach((d) => {
+        fetchedSchedules.push(d.data() as StudySchedule);
       });
       setSchedules(fetchedSchedules);
 
@@ -179,6 +205,96 @@ export default function App() {
     }
   };
 
+  // Registro do consentimento parental
+  const handleAcceptConsent = async () => {
+    if (!currentUser) return;
+    const revised: ParentConfig = {
+      ...parentConfig,
+      userId: currentUser.uid,
+      consentVersion: LEGAL_VERSION,
+      consentAcceptedAt: new Date().toISOString()
+    };
+    await setDoc(doc(db, 'parentConfig', currentUser.uid), revised);
+    setParentConfig(revised);
+    setAuthLoading(true);
+    await loadUserData(currentUser.uid, currentUser.email || '');
+    setAuthLoading(false);
+  };
+
+  // Exporta todos os dados da família em JSON (direito de acesso e portabilidade)
+  const handleExportData = () => {
+    const payload = {
+      exportadoEm: new Date().toISOString(),
+      responsavel: {
+        uid: currentUser?.uid,
+        email: currentUser?.email,
+        nome: currentUser?.displayName
+      },
+      configuracao: parentConfig,
+      perfis: profiles,
+      progresso: progressList,
+      lembretes: schedules
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'kiddie-english-meus-dados.json';
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  // Exclui a conta e todos os dados (direito de eliminação / revogação do consentimento)
+  const handleDeleteAccount = async (): Promise<boolean> => {
+    if (!currentUser) return false;
+    const uid = currentUser.uid;
+    try {
+      const [progSnap, schedSnap, profSnap] = await Promise.all([
+        getDocs(query(collection(db, 'lessonProgress'), where('userId', '==', uid))),
+        getDocs(query(collection(db, 'schedules'), where('userId', '==', uid))),
+        getDocs(query(collection(db, 'profiles'), where('userId', '==', uid)))
+      ]);
+      // Filhos antes dos perfis: as regras checam o dono pelo perfil.
+      const refs = [
+        ...progSnap.docs.map(d => d.ref),
+        ...schedSnap.docs.map(d => d.ref),
+      ];
+      for (let i = 0; i < refs.length; i += 400) {
+        const batch = writeBatch(db);
+        refs.slice(i, i + 400).forEach(r => batch.delete(r));
+        await batch.commit();
+      }
+      const lastBatch = writeBatch(db);
+      profSnap.docs.forEach(d => lastBatch.delete(d.ref));
+      lastBatch.delete(doc(db, 'parentConfig', uid));
+      await lastBatch.commit();
+    } catch (error) {
+      console.error('Falha ao excluir dados:', error);
+      return false;
+    }
+
+    // Remove o login. O Firebase pode pedir um login recente.
+    try {
+      await currentUser.delete();
+    } catch (error: any) {
+      if (error?.code === 'auth/requires-recent-login') {
+        try {
+          await googleSignIn();
+          await auth.currentUser?.delete();
+        } catch (e) {
+          console.error('Falha ao excluir login:', e);
+          await logout();
+          return true; // dados já apagados; só a conta de login ficou
+        }
+      } else {
+        console.error('Falha ao excluir login:', error);
+        await logout();
+        return true;
+      }
+    }
+    return true;
+  };
+
   // Logout
   const handleLogout = async () => {
     try {
@@ -195,6 +311,7 @@ export default function App() {
 
     const profileId = `profile-${Date.now()}`;
     const newProfile: ChildProfile = {
+      userId: currentUser.uid,
       id: profileId,
       name: newProfileName.trim(),
       avatarId: newProfileAvatar,
@@ -207,10 +324,7 @@ export default function App() {
 
     try {
       // Save profile to database
-      await setDoc(doc(db, 'profiles', profileId), {
-        ...newProfile,
-        userId: currentUser.uid // bind to parent
-      });
+      await setDoc(doc(db, 'profiles', profileId), newProfile);
 
       setProfiles(prev => [...prev, newProfile]);
       setActiveProfile(newProfile);
@@ -280,8 +394,10 @@ export default function App() {
     // Save lesson completed progress
     if (lessonId && score !== undefined) {
       const progressId = `${activeProfile.id}-${lessonId}`;
+      if (!currentUser) return;
       const progressRecord: LessonProgress = {
         id: progressId,
+        userId: currentUser.uid,
         profileId: activeProfile.id,
         lessonId,
         completed: true,
@@ -304,10 +420,11 @@ export default function App() {
 
   // Add Study reminding schedule
   const handleAddNewSchedule = async (time: string, days: string[], title: string) => {
-    if (!activeProfile) return;
+    if (!activeProfile || !currentUser) return;
     const scheduleId = `sched-${Date.now()}`;
     const newSchedule: StudySchedule = {
       id: scheduleId,
+      userId: currentUser.uid,
       profileId: activeProfile.id,
       title,
       time,
@@ -342,7 +459,7 @@ export default function App() {
     let token = googleToken || await getAccessToken();
     if (!token) {
       try {
-        const socialResult = await googleSignIn();
+        const socialResult = await googleSignIn(true);
         if (socialResult) {
           token = socialResult.accessToken;
           setGoogleToken(token);
@@ -358,10 +475,10 @@ export default function App() {
     const res = await createGoogleCalendarEvent(token, sched.title, sched.time, sched.days);
     if (res.success && res.eventId) {
       // Save reference ID back into the schedule item
-      const updated = { ...sched, calendarEventId: res.eventId };
+      const updated = { ...sched, userId: currentUser?.uid || sched.userId, calendarEventId: res.eventId };
       setSchedules(prev => prev.map(s => s.id === id ? updated : s));
       try {
-        await updateDoc(doc(db, 'schedules', id), { calendarEventId: res.eventId });
+        await setDoc(doc(db, 'schedules', id), updated);
       } catch (e) {
         console.error('Failed saving event id back to Firestore:', e);
       }
@@ -407,6 +524,15 @@ export default function App() {
   return (
     <div className="min-h-screen bg-slate-50 text-slate-800 flex flex-col" id="app-wrapper">
       
+      {/* ==================== 0. CONSENTIMENTO PARENTAL ==================== */}
+      {currentView === 'consent' && (
+        <ParentalConsent
+          isUpdate={consentIsUpdate}
+          onAccept={handleAcceptConsent}
+          onDecline={handleLogout}
+        />
+      )}
+
       {/* ==================== 1. SIGN IN SCREEN ==================== */}
       {currentView === 'login' && (
         <div className="min-h-screen flex items-center justify-center p-4 md:p-8 bg-gradient-to-tr from-indigo-50 via-white to-purple-50" id="login-screen">
@@ -441,6 +567,12 @@ export default function App() {
               <div className="text-[10px] text-slate-400 font-bold mt-4">
                 Sincronização opcional com Google Calendar para agendar lembretes.
               </div>
+              <p className="text-[11px] text-slate-500 font-bold leading-relaxed">
+                Acesso exclusivo para pais e responsáveis. Ao entrar, você verá os{' '}
+                <a href="#/termos" className="text-indigo-600 underline">Termos de Uso</a> e a{' '}
+                <a href="#/privacidade" className="text-indigo-600 underline">Política de Privacidade</a>{' '}
+                para dar o consentimento antes de cadastrar uma criança.
+              </p>
             </div>
           </div>
         </div>
@@ -520,11 +652,15 @@ export default function App() {
                   <input 
                     type="text"
                     required
-                    placeholder="Nome da criança"
+                    maxLength={40}
+                    placeholder="Apelido ou primeiro nome"
                     value={newProfileName}
                     onChange={(e) => setNewProfileName(e.target.value)}
-                    className="w-full bg-slate-50 border-2 border-slate-100 focus:border-purple-300 rounded-2xl py-3 px-4 font-bold text-slate-700 focus:outline-none mb-6"
+                    className="w-full bg-slate-50 border-2 border-slate-100 focus:border-purple-300 rounded-2xl py-3 px-4 font-bold text-slate-700 focus:outline-none mb-2"
                   />
+                  <p className="text-[10px] text-slate-400 font-bold mb-6 text-left">
+                    Para proteger a criança, não use o nome completo.
+                  </p>
 
                   <div className="text-left mb-6">
                     <label className="text-slate-400 text-xs font-black block mb-2 uppercase">Escolha seu Mascote Inicial</label>
@@ -841,12 +977,19 @@ export default function App() {
               onSaveProfile={handleSaveProfile}
               onClose={() => setShowParentConsole(false)}
               userEmail={currentUser?.email || 'online_family_admin'}
+              onExportData={handleExportData}
+              onDeleteAccount={handleDeleteAccount}
             />
           )}
 
         </div>
       )}
 
+      {/* Rodapé com dados da empresa e links legais (todas as telas) */}
+      <SiteFooter />
+
+      <CookieBanner />
+      {legalPage && <LegalPageModal page={legalPage} onClose={closeLegalPage} />}
     </div>
   );
 }

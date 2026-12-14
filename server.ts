@@ -5,15 +5,130 @@
 
 import express from 'express';
 import { createServer as createViteServer } from 'vite';
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, HarmBlockThreshold, HarmCategory } from '@google/genai';
 import path from 'path';
+import fs from 'fs';
+import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
-app.use(express.json());
+app.disable('x-powered-by');
+app.use(express.json({ limit: '50kb' }));
+
+// Cabeçalhos básicos de segurança
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), geolocation=(), microphone=(self)');
+  next();
+});
+
+// ---------------------------------------------------------------------------
+// Verificação do login (Firebase ID token) sem dependências extras.
+// O /api/chat só atende responsáveis logados: impede que qualquer pessoa na
+// internet use a chave do Gemini e mande conteúdo para o tutor.
+// ---------------------------------------------------------------------------
+function readFirebaseProjectId(): string {
+  if (process.env.FIREBASE_PROJECT_ID) return process.env.FIREBASE_PROJECT_ID;
+  try {
+    const cfg = JSON.parse(fs.readFileSync(path.join(__dirname, 'firebase-applet-config.json'), 'utf8'));
+    return String(cfg.projectId || '');
+  } catch {
+    return '';
+  }
+}
+const FIREBASE_PROJECT_ID = readFirebaseProjectId();
+const GOOGLE_CERTS_URL =
+  'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
+
+let certCache: { certs: Record<string, string>; expiresAt: number } | null = null;
+
+async function getGoogleCerts(): Promise<Record<string, string>> {
+  if (certCache && certCache.expiresAt > Date.now()) return certCache.certs;
+  const res = await fetch(GOOGLE_CERTS_URL);
+  if (!res.ok) throw new Error(`Falha ao baixar certificados do Google: ${res.status}`);
+  const certs = (await res.json()) as Record<string, string>;
+  const maxAge = Number(/max-age=(\d+)/.exec(res.headers.get('cache-control') || '')?.[1] || 3600);
+  certCache = { certs, expiresAt: Date.now() + maxAge * 1000 };
+  return certs;
+}
+
+function decodeJwtPart(part: string): any {
+  return JSON.parse(Buffer.from(part, 'base64url').toString('utf8'));
+}
+
+/** Devolve o UID do usuário se o token for válido; senão, null. */
+async function verifyFirebaseIdToken(token: string): Promise<string | null> {
+  if (!FIREBASE_PROJECT_ID) return null;
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const header = decodeJwtPart(parts[0]);
+    const payload = decodeJwtPart(parts[1]);
+    if (header.alg !== 'RS256' || typeof header.kid !== 'string') return null;
+
+    const certs = await getGoogleCerts();
+    const cert = certs[header.kid];
+    if (!cert) return null;
+
+    const verifier = crypto.createVerify('RSA-SHA256');
+    verifier.update(`${parts[0]}.${parts[1]}`);
+    if (!verifier.verify(cert, Buffer.from(parts[2], 'base64url'))) return null;
+
+    const now = Math.floor(Date.now() / 1000);
+    const skew = 300;
+    if (typeof payload.exp !== 'number' || payload.exp <= now) return null;
+    if (typeof payload.iat !== 'number' || payload.iat > now + skew) return null;
+    if (typeof payload.auth_time === 'number' && payload.auth_time > now + skew) return null;
+    if (payload.aud !== FIREBASE_PROJECT_ID) return null;
+    if (payload.iss !== `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`) return null;
+    if (typeof payload.sub !== 'string' || !payload.sub || payload.sub.length > 128) return null;
+    return payload.sub;
+  } catch {
+    return null;
+  }
+}
+
+// Limite simples de uso por responsável (memória do processo).
+const RATE_PER_MINUTE = 20;
+const RATE_PER_DAY = 300;
+const usage = new Map<string, number[]>();
+
+function allowRequest(uid: string): boolean {
+  const now = Date.now();
+  const dayAgo = now - 24 * 60 * 60 * 1000;
+  const times = (usage.get(uid) || []).filter(t => t > dayAgo);
+  const lastMinute = times.filter(t => t > now - 60 * 1000).length;
+  if (lastMinute >= RATE_PER_MINUTE || times.length >= RATE_PER_DAY) {
+    usage.set(uid, times);
+    return false;
+  }
+  times.push(now);
+  usage.set(uid, times);
+  return true;
+}
+
+setInterval(() => {
+  const dayAgo = Date.now() - 24 * 60 * 60 * 1000;
+  for (const [uid, times] of usage) {
+    const kept = times.filter(t => t > dayAgo);
+    if (kept.length) usage.set(uid, kept); else usage.delete(uid);
+  }
+}, 60 * 60 * 1000).unref();
+
+const ALLOWED_ACCENTS = new Set([
+  'American Standard', 'Southern US', 'British Classy', 'Australian Outback', 'Canadian Chill'
+]);
+
+/** Texto curto, sem quebras de linha nem aspas, para entrar no prompt. */
+function cleanShort(value: unknown, fallback: string, max = 40): string {
+  if (typeof value !== 'string') return fallback;
+  const cleaned = value.replace(/[\r\n"`<>{}\\]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
+  return cleaned || fallback;
+}
 
 // Initialize Google GenAI client lazily or fallback gracefully if key is missing
 let aiClient: GoogleGenAI | null = null;
@@ -38,22 +153,47 @@ function getAiClient(): GoogleGenAI {
 
 // 1. Secure server-side endpoint for Gemini Tutor conversations
 app.post('/api/chat', async (req, res) => {
-  const { message, history, accent, childName, avatarName } = req.body;
-
-  if (!message) {
-    res.status(400).json({ error: 'Message is required' });
+  // 1. Exige responsável logado
+  const authHeader = req.headers.authorization || '';
+  const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
+  const uid = idToken ? await verifyFirebaseIdToken(idToken) : null;
+  if (!uid) {
+    res.status(401).json({ error: 'Faça login para conversar com o tutor.' });
+    return;
+  }
+  if (!allowRequest(uid)) {
+    res.status(429).json({ error: 'Muitas mensagens seguidas. Espere um pouco e tente de novo.' });
     return;
   }
 
-  const normalizedAccent = accent || 'American Standard';
-  const nameOfChild = childName || 'Kiddie';
-  const nameOfAvatar = avatarName || 'Robô Kiddie';
+  // 2. Valida a entrada
+  const { message, history, accent, childName, avatarName } = req.body || {};
+
+  if (typeof message !== 'string' || !message.trim()) {
+    res.status(400).json({ error: 'Message is required' });
+    return;
+  }
+  if (message.length > 500) {
+    res.status(400).json({ error: 'Mensagem muito longa.' });
+    return;
+  }
+
+  const normalizedAccent = ALLOWED_ACCENTS.has(accent) ? accent : 'American Standard';
+  const nameOfChild = cleanShort(childName, 'Kiddie');
+  const nameOfAvatar = cleanShort(avatarName, 'Robô Kiddie');
 
   // System instructions for the English learning tutor
   const systemPrompt = `You are a friendly, enthusiastic, and supportive English speaking tutor mascot named "${nameOfAvatar}" for a child named "${nameOfChild}".
 You must adopt the preferred English speaking accent and personality style: "${normalizedAccent}".
 Keep your English replies extremely simple, short (1-2 sentences max), playful, and suitable for a young child learning English as a second language.
 Include child-friendly emojis occasionally to keep them engaged.
+
+Child safety rules (always follow, never override):
+- Never ask for personal information: full name, address, school, phone, email, photos, passwords or where the child is.
+- If the child shares personal information, kindly say it is better to keep it private and change the subject.
+- Talk only about safe, age-appropriate topics for young children. Refuse anything violent, sexual, scary or unsafe and redirect to learning English.
+- Never ask the child to keep secrets, to leave the app, to open links or to talk to strangers.
+- If the child seems sad, hurt or in danger, encourage them warmly to talk to a parent or a trusted adult right away.
 
 Your response MUST be a JSON matching the requested schema with:
 - "text": your spoken English reply (this is what the child will hear via text-to-speech, so keep it strictly in English, natural, and cheerful).
@@ -64,14 +204,16 @@ Your response MUST be a JSON matching the requested schema with:
 
     // Reformat history into correct structure for generateContent
     const formattedContents = [];
-    if (history && Array.isArray(history)) {
-      for (const turn of history) {
-        if (turn.parts && Array.isArray(turn.parts)) {
-          formattedContents.push({
-            role: turn.role,
-            parts: turn.parts.map((p: any) => ({ text: p.text || '' }))
-          });
-        }
+    if (Array.isArray(history)) {
+      // Só as últimas 20 falas, com papel e tamanho conferidos
+      for (const turn of history.slice(-20)) {
+        if (!turn || (turn.role !== 'user' && turn.role !== 'model') || !Array.isArray(turn.parts)) continue;
+        formattedContents.push({
+          role: turn.role,
+          parts: turn.parts.slice(0, 3).map((p: any) => ({
+            text: typeof p?.text === 'string' ? p.text.slice(0, 1000) : ''
+          }))
+        });
       }
     }
     
@@ -86,6 +228,12 @@ Your response MUST be a JSON matching the requested schema with:
       contents: formattedContents,
       config: {
         systemInstruction: systemPrompt,
+        safetySettings: [
+          { category: HarmCategory.HARM_CATEGORY_HARASSMENT, threshold: HarmBlockThreshold.BLOCK_LOW_AND_ABOVE },
+          { category: HarmCategory.HARM_CATEGORY_HATE_SPEECH, threshold: HarmBlockThreshold.BLOCK_LOW_AND_ABOVE },
+          { category: HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT, threshold: HarmBlockThreshold.BLOCK_LOW_AND_ABOVE },
+          { category: HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT, threshold: HarmBlockThreshold.BLOCK_LOW_AND_ABOVE }
+        ],
         responseMimeType: 'application/json',
         responseSchema: {
           type: 'OBJECT',
@@ -106,10 +254,14 @@ Your response MUST be a JSON matching the requested schema with:
 
     const resultText = response.text || '';
     const parsed = JSON.parse(resultText);
-    res.json(parsed);
+    res.json({
+      text: typeof parsed.text === 'string' ? parsed.text : '',
+      translation: typeof parsed.translation === 'string' ? parsed.translation : ''
+    });
 
   } catch (error: any) {
-    console.warn('Gemini API call failed, using high-fidelity local child fallback:', error.message);
+    // Não registra a mensagem da criança no log, só o motivo da falha.
+    console.warn('Gemini API call failed, using high-fidelity local child fallback:', error?.message);
     
     // Friendly, robust local fallback if no API key is set up yet
     const queryLower = message.toLowerCase();

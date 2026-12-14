@@ -7,7 +7,8 @@ import React, { useState } from 'react';
 import { ParentConfig, StudySchedule, ChildProfile, LessonProgress } from '../types';
 import { 
   X, Settings, Calendar, Bell, Sliders, Volume2, Plus, Trash2, 
-  CalendarClock, Users, Award, BookOpen, Check, RefreshCw 
+  CalendarClock, Users, Award, BookOpen, Check, RefreshCw,
+  ShieldCheck, Download
 } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 
@@ -23,6 +24,8 @@ interface ParentConsoleProps {
   onSaveProfile: (profile: Partial<ChildProfile>) => void;
   onClose: () => void;
   userEmail: string;
+  onExportData: () => void;
+  onDeleteAccount: () => Promise<boolean>;
 }
 
 export const ParentConsole: React.FC<ParentConsoleProps> = ({
@@ -36,7 +39,9 @@ export const ParentConsole: React.FC<ParentConsoleProps> = ({
   onUpdateConfig,
   onSaveProfile,
   onClose,
-  userEmail
+  userEmail,
+  onExportData,
+  onDeleteAccount
 }) => {
   const [activeTab, setActiveTab] = useState<'overview' | 'schedule' | 'settings'>('overview');
   const [newTitle, setNewTitle] = useState('');
@@ -44,6 +49,23 @@ export const ParentConsole: React.FC<ParentConsoleProps> = ({
   const [selectedDays, setSelectedDays] = useState<string[]>([]);
   const [editingGoal, setEditingGoal] = useState(parentConfig.dailyGoalMinutes);
   const [syncingMap, setSyncingMap] = useState<Record<string, boolean>>({});
+  const [deleting, setDeleting] = useState(false);
+
+  const handleDeleteAccountClick = async () => {
+    const typed = window.prompt(
+      'Isto apaga para sempre os perfis das crianças, o progresso, os lembretes e a sua conta. ' +
+      'Eventos já criados na sua Google Agenda continuam lá.\n\nPara confirmar, digite EXCLUIR:'
+    );
+    if (typed?.trim().toUpperCase() !== 'EXCLUIR') return;
+    setDeleting(true);
+    const ok = await onDeleteAccount();
+    setDeleting(false);
+    if (ok) {
+      alert('Pronto. Seus dados e os dados das crianças foram excluídos.');
+    } else {
+      alert('Não foi possível excluir agora. Tente de novo ou escreva para o contato do encarregado de dados no rodapé.');
+    }
+  };
 
   const daysOfWeek = [
     'Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'
@@ -452,6 +474,47 @@ export const ParentConsole: React.FC<ParentConsoleProps> = ({
                   />
                   <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-indigo-600"></div>
                 </label>
+              </div>
+
+              {/* Privacidade e dados (LGPD art. 18) */}
+              <div className="glass-panel rounded-3xl p-6 border border-slate-200" id="privacy-data-panel">
+                <h4 className="font-black text-slate-800 text-base mb-2 flex items-center gap-1.5">
+                  <ShieldCheck className="w-5 h-5 text-indigo-500" />
+                  Privacidade e dados
+                </h4>
+                <p className="text-xs text-slate-500 font-bold mb-3">O que guardamos sobre sua família:</p>
+                <ul className="list-disc pl-5 text-xs text-slate-600 font-semibold space-y-1 mb-4">
+                  <li>Seu nome e e-mail da conta Google, e suas preferências deste painel.</li>
+                  <li>De cada criança: apelido, avatar, XP, nível, moedas, lições concluídas e lembretes.</li>
+                  <li>Mensagens da conversa com o tutor vão ao Google Gemini para gerar a resposta e não ficam guardadas.</li>
+                  <li>Não usamos publicidade, analytics nem pixels.</li>
+                </ul>
+                {parentConfig.consentAcceptedAt && (
+                  <p className="text-[11px] text-slate-400 font-bold mb-4">
+                    Consentimento parental registrado em {new Date(parentConfig.consentAcceptedAt).toLocaleString('pt-BR')} (versão {parentConfig.consentVersion}).
+                  </p>
+                )}
+                <div className="flex flex-col sm:flex-row gap-3">
+                  <button
+                    onClick={onExportData}
+                    className="flex-1 py-3 px-4 bg-slate-100 hover:bg-slate-200 text-slate-700 font-extrabold text-xs rounded-2xl flex items-center justify-center gap-1.5"
+                  >
+                    <Download className="w-4 h-4" />
+                    Baixar meus dados
+                  </button>
+                  <button
+                    onClick={handleDeleteAccountClick}
+                    disabled={deleting}
+                    className="flex-1 py-3 px-4 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-extrabold text-xs rounded-2xl flex items-center justify-center gap-1.5 disabled:opacity-60"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                    {deleting ? 'Excluindo...' : 'Excluir conta e todos os dados'}
+                  </button>
+                </div>
+                <p className="text-[11px] text-slate-400 font-bold mt-3">
+                  Excluir a conta também revoga o consentimento. Leia a{' '}
+                  <a href="#/privacidade" className="text-indigo-600 underline">Política de Privacidade</a>.
+                </p>
               </div>
             </div>
           )}

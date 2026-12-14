@@ -11,9 +11,13 @@ import {
 } from 'firebase/auth';
 import { auth } from './firebase';
 
-const provider = new GoogleAuthProvider();
-provider.addScope('https://www.googleapis.com/auth/calendar.events');
-provider.addScope('https://www.googleapis.com/auth/calendar.readonly');
+// Login simples: só nome, e-mail e foto da conta Google (escopos padrão).
+const loginProvider = new GoogleAuthProvider();
+
+// Acesso à agenda só é pedido quando o responsável escolhe sincronizar um
+// lembrete com a Google Agenda (minimização de dados, LGPD art. 6º, III).
+const calendarProvider = new GoogleAuthProvider();
+calendarProvider.addScope('https://www.googleapis.com/auth/calendar.events');
 
 let isSigningIn = false;
 let cachedAccessToken: string | null = null;
@@ -38,14 +42,18 @@ export const initAuth = (
   });
 };
 
-// Initiate Google Sign-In and retrieve Access Token
-export const googleSignIn = async (): Promise<{ user: User; accessToken: string } | null> => {
+// Initiate Google Sign-In and retrieve Access Token.
+// withCalendar=true pede também permissão para criar eventos na agenda.
+export const googleSignIn = async (
+  withCalendar = false
+): Promise<{ user: User; accessToken: string } | null> => {
   try {
     isSigningIn = true;
-    const result = await signInWithPopup(auth, provider);
+    const result = await signInWithPopup(auth, withCalendar ? calendarProvider : loginProvider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
     const token = credential?.accessToken || "";
-    cachedAccessToken = token;
+    // Só guardamos o token quando ele dá acesso à agenda.
+    if (withCalendar) cachedAccessToken = token;
     return { user: result.user, accessToken: token };
   } catch (error: any) {
     console.error('Google Sign-In Error:', error);
