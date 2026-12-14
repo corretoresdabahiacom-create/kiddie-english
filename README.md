@@ -18,3 +18,9 @@ View your app in AI Studio: https://ai.studio/apps/b3c14773-6346-4b56-93ee-bf381
 2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
 3. Run the app:
    `npm run dev`
+
+## Segurança e privacidade
+
+O app é usado por crianças. Antes de publicar, leia [docs/SEGURANCA-E-LGPD.md](docs/SEGURANCA-E-LGPD.md):
+ele explica as regras do Firestore, o consentimento parental e os marcadores que precisam ser
+preenchidos em `src/legal.ts`.

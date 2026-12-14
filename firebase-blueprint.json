@@ -5,56 +5,153 @@
       "description": "Represents a child's learning profile, including avatar details, xp, level, and coins.",
       "type": "object",
       "properties": {
-        "id": { "type": "string" },
-        "name": { "type": "string" },
-        "avatarId": { "type": "string" },
-        "avatarColor": { "type": "string" },
-        "xp": { "type": "integer" },
-        "level": { "type": "integer" },
-        "coins": { "type": "integer" },
-        "createdAt": { "type": "string", "format": "date-time" }
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "avatarId": {
+          "type": "string"
+        },
+        "avatarColor": {
+          "type": "string"
+        },
+        "xp": {
+          "type": "integer"
+        },
+        "level": {
+          "type": "integer"
+        },
+        "coins": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "userId": {
+          "type": "string",
+          "description": "UID do responsável dono do perfil."
+        }
       },
-      "required": ["id", "name", "avatarId", "xp", "level", "coins"]
+      "required": [
+        "id",
+        "name",
+        "avatarId",
+        "xp",
+        "level",
+        "coins",
+        "userId"
+      ]
     },
     "ParentConfig": {
       "title": "ParentConfig",
       "description": "Parent configurations and dashboard settings mapped by parent user ID.",
       "type": "object",
       "properties": {
-        "userId": { "type": "string" },
-        "dailyGoalMinutes": { "type": "integer" },
-        "notificationsEnabled": { "type": "boolean" },
-        "preferredAccent": { "type": "string" }
+        "userId": {
+          "type": "string"
+        },
+        "dailyGoalMinutes": {
+          "type": "integer"
+        },
+        "notificationsEnabled": {
+          "type": "boolean"
+        },
+        "preferredAccent": {
+          "type": "string"
+        },
+        "consentVersion": {
+          "type": "string",
+          "description": "Versão dos termos aceita no consentimento parental."
+        },
+        "consentAcceptedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
       },
-      "required": ["userId", "dailyGoalMinutes", "notificationsEnabled", "preferredAccent"]
+      "required": [
+        "userId",
+        "dailyGoalMinutes",
+        "notificationsEnabled",
+        "preferredAccent"
+      ]
     },
     "LessonProgress": {
       "title": "LessonProgress",
       "description": "Represents completion stats for individual vocabulary lessons.",
       "type": "object",
       "properties": {
-        "id": { "type": "string" },
-        "profileId": { "type": "string" },
-        "lessonId": { "type": "string" },
-        "completed": { "type": "boolean" },
-        "score": { "type": "integer" },
-        "completedAt": { "type": "string", "format": "date-time" }
+        "id": {
+          "type": "string"
+        },
+        "userId": {
+          "type": "string",
+          "description": "UID do responsável dono do registro."
+        },
+        "profileId": {
+          "type": "string"
+        },
+        "lessonId": {
+          "type": "string"
+        },
+        "completed": {
+          "type": "boolean"
+        },
+        "score": {
+          "type": "integer"
+        },
+        "completedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
       },
-      "required": ["id", "profileId", "lessonId", "completed", "score"]
+      "required": [
+        "id",
+        "userId",
+        "profileId",
+        "lessonId",
+        "completed",
+        "score"
+      ]
     },
     "StudySchedule": {
       "title": "StudySchedule",
       "description": "A weekly study reminder schedule set by the parent.",
       "type": "object",
       "properties": {
-        "id": { "type": "string" },
-        "profileId": { "type": "string" },
-        "title": { "type": "string" },
-        "time": { "type": "string" },
-        "days": { "type": "array" },
-        "calendarEventId": { "type": "string" }
+        "id": {
+          "type": "string"
+        },
+        "userId": {
+          "type": "string",
+          "description": "UID do responsável dono do registro."
+        },
+        "profileId": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "time": {
+          "type": "string"
+        },
+        "days": {
+          "type": "array"
+        },
+        "calendarEventId": {
+          "type": "string"
+        }
       },
-      "required": ["id", "profileId", "title", "time", "days"]
+      "required": [
+        "id",
+        "userId",
+        "profileId",
+        "title",
+        "time",
+        "days"
+      ]
     }
   },
   "firestore": {

@@ -1,10 +1,19 @@
 rules_version = '2';
+
+// Regras de acesso do Kiddie English.
+//
+// Princípio: cada responsável (usuário logado) só lê e grava os dados da
+// própria família. Nenhum usuário enxerga perfis, progresso ou agendas de
+// crianças de outra família.
+//
+// Todos os documentos de criança guardam o campo `userId` com o UID do
+// responsável que os criou. As consultas do app precisam filtrar por esse
+// campo (where('userId', '==', uid)); sem o filtro, o Firestore recusa a
+// consulta inteira.
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Catch-all default deny
-    match /{document=**} {
-      allow read, write: if false;
-    }
+
+    // ---------- Funções auxiliares ----------
 
     function isSignedIn() {
       return request.auth != null;
@@ -14,24 +23,140 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
-    // Child Profiles
-    match /profiles/{profileId} {
-      allow read, write: if isSignedIn();
+    // O responsável registrou o consentimento parental (LGPD art. 14).
+    function hasParentalConsent() {
+      let cfgPath = /databases/$(database)/documents/parentConfig/$(request.auth.uid);
+      return exists(cfgPath)
+        && get(cfgPath).data.get('consentVersion', '') is string
+        && get(cfgPath).data.get('consentVersion', '') != '';
     }
 
-    // Parent Config Settings (indexed by user auth ID)
+    // O perfil de criança pertence ao usuário logado.
+    function ownsProfile(profileId) {
+      let p = /databases/$(database)/documents/profiles/$(profileId);
+      return isSignedIn() && exists(p) && get(p).data.userId == request.auth.uid;
+    }
+
+    // Dono do documento já gravado. Documentos antigos sem `userId`
+    // continuam acessíveis um a um pelo dono do perfil (até rodar o
+    // script scripts/backfill-owner-ids.mjs).
+    function ownsExisting() {
+      return isOwner(resource.data.get('userId', ''))
+        || ownsProfile(resource.data.profileId);
+    }
+
+    function unchanged(field) {
+      return request.resource.data.get(field, null) == resource.data.get(field, null);
+    }
+
+    function isNonNegativeInt(v) {
+      return v is int && v >= 0;
+    }
+
+    // ---------- Bloqueio padrão ----------
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------- Configuração do responsável ----------
+    // Documento indexado pelo UID do responsável.
     match /parentConfig/{userId} {
-      allow read, write: if isOwner(userId);
+      allow read, delete: if isOwner(userId);
+      allow create, update: if isOwner(userId)
+        && request.resource.data.userId == userId
+        && request.resource.data.keys().hasOnly([
+          'userId', 'dailyGoalMinutes', 'notificationsEnabled', 'preferredAccent',
+          'consentVersion', 'consentAcceptedAt'
+        ]);
     }
 
-    // Lesson Progress tracking
+    // ---------- Perfis de criança ----------
+    match /profiles/{profileId} {
+      function validProfile(d) {
+        return d.keys().hasOnly([
+            'id', 'userId', 'name', 'avatarId', 'avatarColor', 'xp', 'level', 'coins', 'createdAt'
+          ])
+          && d.id == profileId
+          && d.name is string && d.name.size() > 0 && d.name.size() <= 40
+          && d.avatarId is string && d.avatarId.size() <= 40
+          && d.avatarColor is string && d.avatarColor.size() <= 20
+          && isNonNegativeInt(d.xp)
+          && isNonNegativeInt(d.level)
+          && isNonNegativeInt(d.coins);
+      }
+
+      // get e list: só os perfis do próprio responsável.
+      allow read: if isOwner(resource.data.userId);
+
+      // Criar perfil exige consentimento parental registrado.
+      allow create: if isOwner(request.resource.data.userId)
+        && hasParentalConsent()
+        && validProfile(request.resource.data);
+
+      // Não é permitido transferir o perfil para outra conta.
+      allow update: if isOwner(resource.data.userId)
+        && unchanged('userId') && unchanged('id')
+        && validProfile(request.resource.data);
+
+      allow delete: if isOwner(resource.data.userId);
+    }
+
+    // ---------- Progresso das lições ----------
     match /lessonProgress/{progressId} {
-      allow read, write: if isSignedIn();
+      function validProgress(d) {
+        return d.keys().hasOnly([
+            'id', 'userId', 'profileId', 'lessonId', 'completed', 'score', 'completedAt'
+          ])
+          && d.id == progressId
+          && d.lessonId is string && d.lessonId.size() <= 60
+          && d.completed is bool
+          && isNonNegativeInt(d.score);
+      }
+
+      // Consultas (list) precisam filtrar por userId.
+      allow list: if isOwner(resource.data.userId);
+      allow get: if ownsExisting();
+
+      allow create: if isOwner(request.resource.data.userId)
+        && ownsProfile(request.resource.data.profileId)
+        && validProgress(request.resource.data);
+
+      // setDoc sobre um registro antigo (sem userId) também cai aqui e
+      // grava o userId, migrando o documento.
+      allow update: if ownsExisting()
+        && isOwner(request.resource.data.userId)
+        && ownsProfile(request.resource.data.profileId)
+        && unchanged('profileId')
+        && validProgress(request.resource.data);
+
+      allow delete: if ownsExisting();
     }
 
-    // Study schedules
+    // ---------- Agendas de estudo ----------
     match /schedules/{scheduleId} {
-      allow read, write: if isSignedIn();
+      function validSchedule(d) {
+        return d.keys().hasOnly([
+            'id', 'userId', 'profileId', 'title', 'time', 'days', 'calendarEventId'
+          ])
+          && d.id == scheduleId
+          && d.title is string && d.title.size() > 0 && d.title.size() <= 80
+          && d.time is string && d.time.size() <= 5
+          && d.days is list && d.days.size() <= 7;
+      }
+
+      allow list: if isOwner(resource.data.userId);
+      allow get: if ownsExisting();
+
+      allow create: if isOwner(request.resource.data.userId)
+        && ownsProfile(request.resource.data.profileId)
+        && validSchedule(request.resource.data);
+
+      allow update: if ownsExisting()
+        && isOwner(request.resource.data.userId)
+        && unchanged('profileId')
+        && validSchedule(request.resource.data);
+
+      allow delete: if ownsExisting();
     }
   }
 }

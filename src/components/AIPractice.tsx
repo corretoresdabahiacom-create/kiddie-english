@@ -6,6 +6,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { ChildProfile, Message } from '../types';
 import { AVATARS } from '../data';
+import { auth } from '../firebase';
 import { 
   Send, Sparkles, Volume2, Globe, ArrowLeft, Coins, Award, 
   RefreshCw, Smile, Loader2, HelpCircle 
@@ -99,9 +100,18 @@ export const AIPractice: React.FC<AIPracticeProps> = ({
       }));
 
       // Call server proxy endpoint to interact with Gemini securely
+      // O servidor só atende responsáveis logados
+      const idToken = await auth.currentUser?.getIdToken();
+      if (!idToken) {
+        throw new Error('Sessão expirada. Entre de novo.');
+      }
+
       const response = await fetch('/api/chat', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${idToken}`
+        },
         body: JSON.stringify({
           message: textToSend,
           history: historyPayload,
@@ -307,6 +317,7 @@ export const AIPractice: React.FC<AIPracticeProps> = ({
       <div className="p-4 bg-white rounded-b-[2rem] border-t border-slate-100 flex items-center gap-3">
         <input 
           type="text"
+          maxLength={500}
           value={inputText}
           onChange={(e) => setInputText(e.target.value)}
           onKeyDown={(e) => {
